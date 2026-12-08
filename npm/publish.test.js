@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 const { parseReleaseTag, platforms, readChecksums, preparePackages, packPackages } = require("./publish");
 const { PLATFORMS, platformPackage } = require("./platform");
@@ -231,6 +232,39 @@ test("platform manifests enforce the intended os and cpu", () => {
   }
 });
 
+function writeTarGz(archivePath, entries) {
+  const chunks = [];
+  for (const entry of entries) {
+    const data = Buffer.from(entry.content);
+    const header = Buffer.alloc(512, 0);
+    header.write(entry.name, 0, 100, "utf8");
+    header.write("0000755\0", 100, 8, "ascii");
+    header.write("0000000\0", 108, 8, "ascii");
+    header.write("0000000\0", 116, 8, "ascii");
+    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+    header.write("00000000000\0", 136, 12, "ascii");
+    header.write("        ", 148, 8, "ascii");
+    header.write("0", 156, 1, "ascii");
+    header.write("ustar\0", 257, 6, "ascii");
+    header.write("00", 263, 2, "ascii");
+    let sum = 0;
+    for (let i = 0; i < 512; i++) {
+      sum += header[i];
+    }
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+    chunks.push(header);
+    if (data.length > 0) {
+      chunks.push(data);
+      const rem = data.length % 512;
+      if (rem !== 0) {
+        chunks.push(Buffer.alloc(512 - rem, 0));
+      }
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  fs.writeFileSync(archivePath, zlib.gzipSync(Buffer.concat(chunks)));
+}
+
 test("publisher verifies and stages all six release archives before the umbrella", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "etherscan-publish-fixture-"));
   const dist = path.join(root, "dist");
@@ -324,11 +358,10 @@ test("publisher verifies and stages all six release archives before the umbrella
     fs.rmSync(extraFile);
 
     const traversalArchive = path.join(dist, firstArchive);
-    const evilDir = path.join(root, "evil-src");
-    fs.mkdirSync(path.join(evilDir, "sub"), { recursive: true });
-    fs.writeFileSync(path.join(evilDir, "sub", "etherscan"), "ok");
-    fs.writeFileSync(path.join(evilDir, "escape"), "bad");
-    runArchive("tar", ["-czf", traversalArchive, "-C", path.join(evilDir, "sub"), "etherscan", "../escape"]);
+    writeTarGz(traversalArchive, [
+      { name: "etherscan", content: "ok" },
+      { name: "../escape", content: "bad" },
+    ]);
     const traversalHash = crypto.createHash("sha256").update(fs.readFileSync(traversalArchive)).digest("hex");
     fs.writeFileSync(checksumFile, `${traversalHash}  ${firstArchive}\n${checksums.slice(1).join("\n")}\n`);
     assert.throws(
