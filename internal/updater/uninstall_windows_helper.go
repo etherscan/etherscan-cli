@@ -88,7 +88,20 @@ function Remove-UserPath([string]$Directory) {
     $entries = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $kept = @($entries | Where-Object {
         $entry = $_
-        try {
+        function Remove-ConfigDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::Delete($Path, $false)
+        } else {
+            [IO.File]::Delete($Path)
+        }
+        return
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
+try {
             $expanded = [Environment]::ExpandEnvironmentVariables($entry)
             -not [IO.Path]::GetFullPath($expanded).TrimEnd('\').Equals($full, [StringComparison]::OrdinalIgnoreCase)
         } catch {
@@ -99,6 +112,19 @@ function Remove-UserPath([string]$Directory) {
         [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
         Write-Host "Removed $full from your user PATH."
     }
+}
+
+function Remove-ConfigDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::Delete($Path, $false)
+        } else {
+            [IO.File]::Delete($Path)
+        }
+        return
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
 }
 
 try {
@@ -116,7 +142,20 @@ try {
         $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         $defaultDir = Join-Path $localAppData 'Programs\Etherscan\bin'
         $legacyDefault = [IO.Path]::GetFullPath($installDir).TrimEnd('\').Equals([IO.Path]::GetFullPath($defaultDir).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
-		try {
+		function Remove-ConfigDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::Delete($Path, $false)
+        } else {
+            [IO.File]::Delete($Path)
+        }
+        return
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
+try {
 			Remove-Item -LiteralPath $Executable -Force
 		} catch {
 			$quoted = "'" + $Executable.Replace("'", "''") + "'"
@@ -132,7 +171,7 @@ try {
         }
     }
     if (Test-Path -LiteralPath $ConfigDir) {
-        Remove-Item -LiteralPath $ConfigDir -Recurse -Force
+        Remove-ConfigDirectory $ConfigDir
         Write-Host "Removed $ConfigDir"
     }
     Write-Host 'Etherscan CLI uninstalled.'

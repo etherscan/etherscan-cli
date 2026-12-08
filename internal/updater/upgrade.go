@@ -140,6 +140,9 @@ func (s *Service) Upgrade(ctx context.Context, method, version string, stdout, s
 	if err != nil {
 		return false, fmt.Errorf("locate current executable: %w", err)
 	}
+	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+		executable = resolved
+	}
 	installDir := filepath.Dir(executable)
 	if strings.ContainsAny(installDir, "\r\n") {
 		return false, fmt.Errorf("installation directory contains a line break")

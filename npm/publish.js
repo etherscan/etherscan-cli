@@ -8,8 +8,9 @@ const { spawnSync } = require("node:child_process");
 
 const repositoryRoot = path.resolve(__dirname, "..");
 const numericIdentifier = "(?:0|[1-9]\\d*)";
+const semverIdentifier = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
 const releasePattern = new RegExp(
-  `^v(${numericIdentifier}\\.${numericIdentifier}\\.${numericIdentifier}(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)$`,
+  `^v(${numericIdentifier}\\.${numericIdentifier}\\.${numericIdentifier}(?:-(${semverIdentifier}))?(?:\\+(${semverIdentifier}))?)$`,
 );
 
 const platforms = Object.freeze([
@@ -28,23 +29,44 @@ function parseReleaseTag(tag) {
   }
   return {
     version: match[1],
-    distTag: match[1].includes("-") ? "next" : "latest",
+    distTag: match[2] ? "next" : "latest",
   };
+}
+
+function resolveNpmCommand(args) {
+  if (process.env.npm_execpath) {
+    return {
+      executable: process.execPath,
+      args: [process.env.npm_execpath, ...args],
+      shell: false,
+    };
+  }
+  if (process.platform === "win32") {
+    const npmCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    if (fs.existsSync(npmCli)) {
+      return {
+        executable: process.execPath,
+        args: [npmCli, ...args],
+        shell: false,
+      };
+    }
+    return { executable: "npm.cmd", args, shell: true };
+  }
+  return { executable: "npm", args, shell: false };
 }
 
 function run(command, args, options = {}) {
   let executable = command;
   let commandArgs = args;
-  if (command === "npm" && process.env.npm_execpath) {
-    executable = process.execPath;
-    commandArgs = [process.env.npm_execpath, ...args];
-  } else if (process.platform === "win32" && command === "npm") {
-    executable = "npm.cmd";
+  let shell = false;
+  if (command === "npm") {
+    ({ executable, args: commandArgs, shell } = resolveNpmCommand(args));
   }
   const result = spawnSync(executable, commandArgs, {
     cwd: options.cwd || repositoryRoot,
     encoding: "utf8",
     stdio: options.inherit ? "inherit" : "pipe",
+    shell,
   });
   if (result.error) {
     throw result.error;
@@ -62,11 +84,20 @@ function sha256(filePath) {
 
 function readChecksums(checksumPath) {
   const checksums = new Map();
-  for (const line of fs.readFileSync(checksumPath, "utf8").split(/\r?\n/)) {
-    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
-    if (match) {
-      checksums.set(match[2], match[1].toLowerCase());
+  for (const rawLine of fs.readFileSync(checksumPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
     }
+    const match = /^([0-9a-fA-F]{64})\s+\*?([^\s/\\]+)$/.exec(line);
+    if (!match) {
+      throw new Error(`malformed checksum line in ${path.basename(checksumPath)}: ${line}`);
+    }
+    const filename = match[2];
+    if (checksums.has(filename)) {
+      throw new Error(`duplicate checksum entry for ${filename}`);
+    }
+    checksums.set(filename, match[1].toLowerCase());
   }
   return checksums;
 }
@@ -84,16 +115,37 @@ function writeManifest(sourcePath, destinationPath, version, dependencyVersion =
   return manifest;
 }
 
+function validateArchiveEntries(entries, archiveName, expectedBinary) {
+  let binaryMatches = 0;
+  for (const entry of entries) {
+    if (entry.includes("\0")) {
+      throw new Error(`${archiveName} contains NUL byte in entry name`);
+    }
+    if (entry.startsWith("/") || entry.startsWith("\\") || /^[A-Za-z]:/.test(entry)) {
+      throw new Error(`${archiveName} contains unsafe absolute entry: ${entry}`);
+    }
+    const segments = entry.split(/[\\/]+/);
+    if (segments.includes("..")) {
+      throw new Error(`${archiveName} contains unsafe path traversal entry: ${entry}`);
+    }
+    if (entry === expectedBinary) {
+      binaryMatches++;
+    }
+  }
+  if (binaryMatches !== 1) {
+    throw new Error(`${archiveName} must contain exactly one root-level ${expectedBinary}`);
+  }
+}
+
 function extractBinary(archivePath, platform, destination) {
   const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), "etherscan-npm-extract-"));
+  const archiveName = path.basename(archivePath);
   try {
     let entries;
     if (platform.extension === "zip") {
       const listCommand = process.platform === "win32" ? ["tar", ["-tf", archivePath]] : ["unzip", ["-Z1", archivePath]];
       entries = run(listCommand[0], listCommand[1]).split(/\r?\n/).filter(Boolean);
-      if (entries.filter((entry) => entry === platform.binary).length !== 1) {
-        throw new Error(`${path.basename(archivePath)} must contain exactly one root-level ${platform.binary}`);
-      }
+      validateArchiveEntries(entries, archiveName, platform.binary);
       if (process.platform === "win32") {
         run("tar", ["-xf", archivePath, "-C", extractDir, platform.binary]);
       } else {
@@ -101,9 +153,7 @@ function extractBinary(archivePath, platform, destination) {
       }
     } else {
       entries = run("tar", ["-tzf", archivePath]).split(/\r?\n/).filter(Boolean);
-      if (entries.filter((entry) => entry === platform.binary).length !== 1) {
-        throw new Error(`${path.basename(archivePath)} must contain exactly one root-level ${platform.binary}`);
-      }
+      validateArchiveEntries(entries, archiveName, platform.binary);
       run("tar", ["-xzf", archivePath, "-C", extractDir, platform.binary]);
     }
     fs.copyFileSync(path.join(extractDir, platform.binary), destination);
@@ -131,6 +181,19 @@ function preparePackages(version, distDir, stageRoot) {
     throw new Error(`release checksums not found: ${checksumPath}`);
   }
   const checksums = readChecksums(checksumPath);
+  const expectedArchives = new Set(
+    platforms.map((platform) => `etherscan_${version}_${platform.os}_${platform.arch}.${platform.extension}`),
+  );
+  for (const name of checksums.keys()) {
+    if (!expectedArchives.has(name)) {
+      throw new Error(`unexpected checksum entry published: ${name}`);
+    }
+  }
+  for (const entry of fs.readdirSync(distDir, { withFileTypes: true })) {
+    if (!entry.isFile() || (entry.name !== "checksums.txt" && !expectedArchives.has(entry.name))) {
+      throw new Error(`unexpected entry in release directory: ${entry.name}`);
+    }
+  }
   const prepared = [];
 
   for (const platform of platforms) {
@@ -243,10 +306,14 @@ function packPackages(packages, packRoot) {
 }
 
 function isPublished(name, version) {
-  const executable = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = spawnSync(executable, ["view", `${name}@${version}`, "version", "--json"], {
+  const { executable, args, shell } = resolveNpmCommand(["view", `${name}@${version}`, "version", "--json"]);
+  const result = spawnSync(executable, args, {
     encoding: "utf8",
+    shell,
   });
+  if (result.error) {
+    throw result.error;
+  }
   if (result.status === 0) {
     return true;
   }

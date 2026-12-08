@@ -88,7 +88,7 @@ function Copy-InstallerFile {
     $headers = @{
         "User-Agent" = "etherscan-cli-installer"
     }
-    if ($parsedUri.Host -in @("github.com", "api.github.com") -and
+    if ($parsedUri.Host -eq "api.github.com" -and
         -not [string]::IsNullOrWhiteSpace($env:ETHERSCAN_GITHUB_TOKEN)) {
         $headers.Authorization = "Bearer $($env:ETHERSCAN_GITHUB_TOKEN)"
     }
@@ -242,7 +242,18 @@ if ($Uninstall) {
 
         $configDirectory = Get-EtherscanConfigDirectory
         if (Test-Path -LiteralPath $configDirectory) {
-            Remove-Item -LiteralPath $configDirectory -Recurse -Force
+            $configItem = Get-Item -LiteralPath $configDirectory -Force
+            if ($configItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                if ($configItem.PSIsContainer) {
+                    [IO.Directory]::Delete($configDirectory, $false)
+                }
+                else {
+                    [IO.File]::Delete($configDirectory)
+                }
+            }
+            else {
+                Remove-Item -LiteralPath $configDirectory -Recurse -Force
+            }
             Write-Host "Removed $configDirectory"
             $removed = $true
         }
@@ -317,8 +328,9 @@ try {
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $targetExecutable = Join-Path $InstallDir "etherscan.exe"
-    $stagedExecutable = Join-Path $InstallDir ".etherscan.exe.new-$PID"
-    $backupExecutable = Join-Path $InstallDir ".etherscan.exe.old-$PID"
+    $uniqueSuffix = "$PID-$([Guid]::NewGuid().ToString('N'))"
+    $stagedExecutable = Join-Path $InstallDir ".etherscan.exe.new-$uniqueSuffix"
+    $backupExecutable = Join-Path $InstallDir ".etherscan.exe.old-$uniqueSuffix"
     Copy-Item -LiteralPath $sourceExecutable -Destination $stagedExecutable -Force
 
     try {

@@ -6,10 +6,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
 
 func TestDetectMethod(t *testing.T) {
 	service := NewService()
@@ -137,5 +144,53 @@ func TestHomebrewUpgradeDispatch(t *testing.T) {
 	}
 	if name != "brew" || strings.Join(args, " ") != "upgrade etherscan/etherscan-cli/etherscan" {
 		t.Fatalf("unexpected command: %s %q", name, args)
+	}
+}
+
+func TestScriptUpgradeResolvesSymlink(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	linkDir := filepath.Join(root, "link")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realExe := filepath.Join(realDir, "etherscan")
+	if err := os.WriteFile(realExe, []byte("bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkExe := filepath.Join(linkDir, "etherscan")
+	if err := os.Symlink(realExe, linkExe); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	var args []string
+	service := NewService()
+	service.GOOS = "linux"
+	service.Executable = func() (string, error) { return linkExe, nil }
+	service.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Body:       io.NopCloser(strings.NewReader("#!/bin/sh\nexit 0\n")),
+			}, nil
+		}),
+	}
+	service.runCommand = func(_ context.Context, _ string, commandArgs []string, _, _ io.Writer, _ bool) error {
+		args = append([]string(nil), commandArgs...)
+		return nil
+	}
+	if _, err := service.Upgrade(context.Background(), MethodScript, "1.2.0", &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	wantDir, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		wantDir = realDir
+	}
+	if len(args) < 5 || args[4] != wantDir {
+		t.Fatalf("install dir = %v, want %q", args, wantDir)
 	}
 }

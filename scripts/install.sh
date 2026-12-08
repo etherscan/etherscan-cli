@@ -282,16 +282,21 @@ fi
 
 [ "$actual_hash" = "$expected_hash" ] || die "checksum verification failed for $archive_name"
 
-entry_count=$(tar -tzf "$archive_path" | awk '$0 == "etherscan" { count++ } END { print count + 0 }')
+archive_entries=$(tar -tzf "$archive_path")
+if printf '%s\n' "$archive_entries" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { found = 1; exit } END { exit found ? 0 : 1 }'; then
+    die "$archive_name contains unsafe paths"
+fi
+entry_count=$(printf '%s\n' "$archive_entries" | awk '$0 == "etherscan" { count++ } END { print count + 0 }')
 [ "$entry_count" -eq 1 ] || die "$archive_name must contain exactly one root-level etherscan"
 tar -xOzf "$archive_path" etherscan >"$source_executable"
 [ -s "$source_executable" ] || die "$archive_name contains an empty etherscan executable"
 
 mkdir -p "$install_dir"
-staged_executable="$install_dir/.etherscan.new.$$"
-cp "$source_executable" "$staged_executable"
-chmod 0755 "$staged_executable"
-mv -f "$staged_executable" "$install_dir/etherscan"
+staged_executable=$(mktemp "$install_dir/.etherscan.new.XXXXXX") || die "could not create temporary executable in $install_dir"
+if ! cp "$source_executable" "$staged_executable" || ! chmod 0755 "$staged_executable" || ! mv -f "$staged_executable" "$install_dir/etherscan"; then
+    rm -f "$staged_executable"
+    die "failed to install $install_dir/etherscan"
+fi
 
 path_updated=0
 if [ "$update_path" -eq 1 ]; then
@@ -323,7 +328,14 @@ if [ "$update_path" -eq 1 ]; then
                     printf '%s\n' "$path_line"
                 } >>"$profile"
                 path_updated=1
-                printf '%s' "$marker_content" >"$install_dir/$marker_name"
+                marker_path="$install_dir/$marker_name"
+                if [ ! -L "$marker_path" ]; then
+                    staged_marker=$(mktemp "$install_dir/.etherscan-marker.XXXXXX") || die "could not create temporary marker file"
+                    if ! printf '%s' "$marker_content" >"$staged_marker" || ! mv -f "$staged_marker" "$marker_path"; then
+                        rm -f "$staged_marker"
+                        die "failed to write install marker"
+                    fi
+                fi
             fi
             ;;
     esac

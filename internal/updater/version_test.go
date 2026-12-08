@@ -34,9 +34,30 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestParseVersionRejectsInvalidValues(t *testing.T) {
-	for _, value := range []string{"", "dev", "1.2", "01.2.3", "1.2.3-", "1.2.x"} {
+	for _, value := range []string{
+		"",
+		"dev",
+		"1.2",
+		"01.2.3",
+		"1.2.3-",
+		"1.2.x",
+		"1.2.3+",
+		"1.2.3+a..b",
+		"1.2.3+/../../../evil/repo/main",
+		"1.2.3+foo?bar",
+		"1.2.3+foo#bar",
+		"1.2.3+foo\x1b[31m",
+	} {
 		if _, err := parseVersion(value); err == nil {
 			t.Fatalf("parseVersion(%q) accepted an invalid value", value)
+		}
+	}
+}
+
+func TestParseVersionAcceptsValidBuildMetadata(t *testing.T) {
+	for _, value := range []string{"1.2.3+build.4", "1.2.3+build-1", "1.2.3-rc.1+build.4"} {
+		if got, _, err := canonicalVersion(value); err != nil || got != value {
+			t.Fatalf("canonicalVersion(%q) = %q, %v", value, got, err)
 		}
 	}
 }

@@ -459,3 +459,10 @@ func TestUnprovenancedEmptyDirectoryIsRetained(t *testing.T) {
 		t.Fatalf("unprovenanced directory was removed: %v", err)
 	}
 }
+
+func TestWindowsUninstallScriptGuardsConfigReparsePoint(t *testing.T) {
+	if !strings.Contains(windowsUninstallScript, "Remove-ConfigDirectory") ||
+		!strings.Contains(windowsUninstallScript, "[IO.FileAttributes]::ReparsePoint") {
+		t.Fatal("windowsUninstallScript does not guard $ConfigDir against reparse points")
+	}
+}
