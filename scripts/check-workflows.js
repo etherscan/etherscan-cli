@@ -51,7 +51,10 @@ function validateWorkflowContent(filename, content) {
   let inTopLevelOn = false;
   let inTopLevelJobs = false;
   let stepsIndent = -1;
+  let stepItemIndent = -1;
   let currentStep = null;
+  let blockScalarIndent = -1;
+  let blockScalarIsRun = false;
 
   const flushStep = () => {
     if (!currentStep) {
@@ -69,14 +72,30 @@ function validateWorkflowContent(filename, content) {
     const lineNum = i + 1;
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) {
+    if (trimmed === "") {
       continue;
     }
     const indent = lineIndent(rawLine);
 
+    if (blockScalarIndent >= 0) {
+      if (indent > blockScalarIndent) {
+        if (blockScalarIsRun && goInstallLatestPattern.test(trimmed)) {
+          errors.push(`${filename}:${lineNum}: unpinned 'go install ...@latest' is disallowed`);
+        }
+        continue;
+      }
+      blockScalarIndent = -1;
+      blockScalarIsRun = false;
+    }
+
+    if (trimmed.startsWith("#")) {
+      continue;
+    }
+
     if (indent === 0 && !trimmed.startsWith("-")) {
       flushStep();
       stepsIndent = -1;
+      stepItemIndent = -1;
       inTopLevelPermissions = false;
       inTopLevelOn = false;
       inTopLevelJobs = false;
@@ -125,27 +144,53 @@ function validateWorkflowContent(filename, content) {
       if (stepsIndent >= 0 && indent < stepsIndent) {
         flushStep();
         stepsIndent = -1;
+        stepItemIndent = -1;
+      }
+      if (!currentStep && stepsIndent < 0 && /^permissions\s*:/.test(trimmed)) {
+        const rest = splitYamlValueAndComment(trimmed.replace(/^permissions\s*:/, "")).value;
+        if (rest === "write-all") {
+          errors.push(`${filename}:${lineNum}: job permissions must not grant write-all`);
+        }
       }
       if (/^steps\s*:/.test(trimmed)) {
         flushStep();
         stepsIndent = indent;
+        stepItemIndent = -1;
         continue;
       }
-      if (stepsIndent >= 0 && indent >= stepsIndent && /^-\s+/.test(trimmed)) {
-        flushStep();
-        currentStep = {
-          indent,
-          hasCheckout: false,
-          checkoutLine: 0,
-          hasPersistCredentialsFalse: false,
-          inWith: false,
-          withIndent: -1,
-        };
+      if (stepsIndent >= 0 && /^-\s+/.test(trimmed)) {
+        if (stepItemIndent === -1 && indent >= stepsIndent) {
+          stepItemIndent = indent;
+        }
+        if (indent === stepItemIndent) {
+          flushStep();
+          currentStep = {
+            indent,
+            hasCheckout: false,
+            checkoutLine: 0,
+            hasPersistCredentialsFalse: false,
+            inWith: false,
+            withIndent: -1,
+          };
+        }
       }
     }
 
     if (goInstallLatestPattern.test(trimmed)) {
       errors.push(`${filename}:${lineNum}: unpinned 'go install ...@latest' is disallowed`);
+    }
+
+    const kvMatch = /^(?:-\s*)?([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (kvMatch) {
+      const val = splitYamlValueAndComment(kvMatch[2]).value;
+      if (/^[|>][+-]?\d*$/.test(val)) {
+        blockScalarIndent = indent;
+        blockScalarIsRun = kvMatch[1] === "run";
+        if (currentStep) {
+          currentStep.inWith = false;
+        }
+        continue;
+      }
     }
 
     const usesMatch = /^(?:-\s*)?uses\s*:\s*(.+)$/.exec(trimmed);

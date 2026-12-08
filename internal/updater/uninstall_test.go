@@ -461,8 +461,8 @@ func TestUnprovenancedEmptyDirectoryIsRetained(t *testing.T) {
 }
 
 func TestWindowsUninstallScriptGuardsConfigReparsePoint(t *testing.T) {
-	if !strings.Contains(windowsUninstallScript, "Remove-ConfigDirectory") ||
+	if strings.Count(windowsUninstallScript, "function Remove-ConfigDirectory") != 1 ||
 		!strings.Contains(windowsUninstallScript, "[IO.FileAttributes]::ReparsePoint") {
-		t.Fatal("windowsUninstallScript does not guard $ConfigDir against reparse points")
+		t.Fatal("windowsUninstallScript does not uniquely guard $ConfigDir against reparse points")
 	}
 }

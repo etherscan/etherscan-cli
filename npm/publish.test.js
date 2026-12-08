@@ -415,9 +415,29 @@ test("workflow security check passes on repository workflows and rejects unsafe 
       yaml: `permissions: {}\njobs:\n  t:\n    steps:\n      - run: go install golang.org/x/vuln/cmd/govulncheck@latest\n`,
       match: /go install .*@latest/,
     },
+    {
+      name: "job-level write-all",
+      yaml: `permissions: {}\njobs:\n  t:\n    permissions: write-all\n    steps:\n      - run: echo ok\n`,
+      match: /must not grant write-all/,
+    },
+    {
+      name: "checkout after run block with dash line",
+      yaml: `permissions: {}\njobs:\n  t:\n    steps:\n      - run: |\n          echo hi\n          - not-a-step\n      - uses: actions/checkout@${sha} # v6.1.0\n`,
+      match: /persist-credentials: false/,
+    },
   ];
   for (const tc of cases) {
     const errs = validateWorkflowContent("test.yml", tc.yaml);
     assert.ok(errs.some((e) => tc.match.test(e)), `${tc.name}: got ${JSON.stringify(errs)}`);
+  }
+
+  const validWithDashInRun = `permissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n        with:\n          persist-credentials: false\n      - run: |\n          echo ok\n          - uses: actions/checkout@v6\n`;
+  assert.deepEqual(validateWorkflowContent("valid.yml", validWithDashInRun), []);
+
+  const releaseYaml = fs.readFileSync(path.resolve(__dirname, "..", ".github", "workflows", "release.yml"), "utf8");
+  const setupGoBlocks = releaseYaml.match(/uses:\s*actions\/setup-go@[\s\S]*?(?=\r?\n\s*- name:|\r?\n  [a-z]+:|$)/g) || [];
+  assert.equal(setupGoBlocks.length, 2, "release.yml must have two setup-go steps");
+  for (const block of setupGoBlocks) {
+    assert.match(block, /cache:\s*false/, "every setup-go step in release.yml must disable caching");
   }
 });

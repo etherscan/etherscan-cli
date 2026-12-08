@@ -88,20 +88,7 @@ function Remove-UserPath([string]$Directory) {
     $entries = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $kept = @($entries | Where-Object {
         $entry = $_
-        function Remove-ConfigDirectory([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        if ($item.PSIsContainer) {
-            [IO.Directory]::Delete($Path, $false)
-        } else {
-            [IO.File]::Delete($Path)
-        }
-        return
-    }
-    Remove-Item -LiteralPath $Path -Recurse -Force
-}
-
-try {
+        try {
             $expanded = [Environment]::ExpandEnvironmentVariables($entry)
             -not [IO.Path]::GetFullPath($expanded).TrimEnd('\').Equals($full, [StringComparison]::OrdinalIgnoreCase)
         } catch {
@@ -142,20 +129,7 @@ try {
         $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         $defaultDir = Join-Path $localAppData 'Programs\Etherscan\bin'
         $legacyDefault = [IO.Path]::GetFullPath($installDir).TrimEnd('\').Equals([IO.Path]::GetFullPath($defaultDir).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
-		function Remove-ConfigDirectory([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        if ($item.PSIsContainer) {
-            [IO.Directory]::Delete($Path, $false)
-        } else {
-            [IO.File]::Delete($Path)
-        }
-        return
-    }
-    Remove-Item -LiteralPath $Path -Recurse -Force
-}
-
-try {
+		try {
 			Remove-Item -LiteralPath $Executable -Force
 		} catch {
 			$quoted = "'" + $Executable.Replace("'", "''") + "'"
