@@ -101,6 +101,19 @@ function Remove-UserPath([string]$Directory) {
     }
 }
 
+function Remove-ConfigDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::Delete($Path, $false)
+        } else {
+            [IO.File]::Delete($Path)
+        }
+        return
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
 try {
     Wait-Process -Id $WaitForProcessId -ErrorAction SilentlyContinue
     if ($Action -eq 'npm') {
@@ -132,7 +145,7 @@ try {
         }
     }
     if (Test-Path -LiteralPath $ConfigDir) {
-        Remove-Item -LiteralPath $ConfigDir -Recurse -Force
+        Remove-ConfigDirectory $ConfigDir
         Write-Host "Removed $ConfigDir"
     }
     Write-Host 'Etherscan CLI uninstalled.'

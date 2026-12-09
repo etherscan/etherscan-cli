@@ -17,6 +17,12 @@ func parseVersion(value string) (semanticVersion, error) {
 		return semanticVersion{}, fmt.Errorf("development builds cannot check for updates")
 	}
 	if i := strings.IndexByte(value, '+'); i >= 0 {
+		build := strings.Split(value[i+1:], ".")
+		for _, identifier := range build {
+			if !validSemverIdentifier(identifier) {
+				return semanticVersion{}, fmt.Errorf("invalid version")
+			}
+		}
 		value = value[:i]
 	}
 	var prerelease []string
@@ -44,16 +50,23 @@ func parseVersion(value string) (semanticVersion, error) {
 		*numbers[i] = n
 	}
 	for _, identifier := range prerelease {
-		if identifier == "" {
+		if !validSemverIdentifier(identifier) {
 			return semanticVersion{}, fmt.Errorf("invalid version")
-		}
-		for _, r := range identifier {
-			if !(r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
-				return semanticVersion{}, fmt.Errorf("invalid version")
-			}
 		}
 	}
 	return parsed, nil
+}
+
+func validSemverIdentifier(identifier string) bool {
+	if identifier == "" {
+		return false
+	}
+	for _, r := range identifier {
+		if !(r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+			return false
+		}
+	}
+	return true
 }
 
 func compareVersions(left, right semanticVersion) int {

@@ -5,11 +5,13 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
-const { parseReleaseTag, platforms, preparePackages, packPackages } = require("./publish");
+const { parseReleaseTag, platforms, readChecksums, preparePackages, packPackages } = require("./publish");
 const { PLATFORMS, platformPackage } = require("./platform");
 const { checkVersion, checkLineEndings } = require("./prepublish-check");
 const { listFiles, checkTree } = require("./check-tarball-eol");
+const { validateWorkflowContent, validateWorkflowDir } = require("../scripts/check-workflows");
 
 function test(name, callback) {
   try {
@@ -31,10 +33,11 @@ test("prereleases use the next dist-tag", () => {
 
 test("build metadata is accepted", () => {
   assert.deepEqual(parseReleaseTag("v1.2.3+build.4"), { version: "1.2.3+build.4", distTag: "latest" });
+  assert.deepEqual(parseReleaseTag("v1.2.3+build-1"), { version: "1.2.3+build-1", distTag: "latest" });
 });
 
 test("invalid release tags are rejected", () => {
-  for (const tag of ["", "1.2.3", "v1.2", "v01.2.3", "v1.2.3-"]) {
+  for (const tag of ["", "1.2.3", "v1.2", "v01.2.3", "v1.2.3-", "v1.2.3+", "v1.2.3+a..b", "v1.2.3+a/b"]) {
     assert.throws(() => parseReleaseTag(tag));
   }
 });
@@ -229,6 +232,39 @@ test("platform manifests enforce the intended os and cpu", () => {
   }
 });
 
+function writeTarGz(archivePath, entries) {
+  const chunks = [];
+  for (const entry of entries) {
+    const data = Buffer.from(entry.content);
+    const header = Buffer.alloc(512, 0);
+    header.write(entry.name, 0, 100, "utf8");
+    header.write("0000755\0", 100, 8, "ascii");
+    header.write("0000000\0", 108, 8, "ascii");
+    header.write("0000000\0", 116, 8, "ascii");
+    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+    header.write("00000000000\0", 136, 12, "ascii");
+    header.write("        ", 148, 8, "ascii");
+    header.write("0", 156, 1, "ascii");
+    header.write("ustar\0", 257, 6, "ascii");
+    header.write("00", 263, 2, "ascii");
+    let sum = 0;
+    for (let i = 0; i < 512; i++) {
+      sum += header[i];
+    }
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+    chunks.push(header);
+    if (data.length > 0) {
+      chunks.push(data);
+      const rem = data.length % 512;
+      if (rem !== 0) {
+        chunks.push(Buffer.alloc(512 - rem, 0));
+      }
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  fs.writeFileSync(archivePath, zlib.gzipSync(Buffer.concat(chunks)));
+}
+
 test("publisher verifies and stages all six release archives before the umbrella", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "etherscan-publish-fixture-"));
   const dist = path.join(root, "dist");
@@ -298,7 +334,110 @@ test("publisher verifies and stages all six release archives before the umbrella
       () => preparePackages("1.2.3", dist, path.join(root, "invalid-stage")),
       /checksum verification failed/,
     );
+
+    const checksumFile = path.join(dist, "checksums.txt");
+    fs.writeFileSync(checksumFile, `${checksums.join("\n")}\n${"0".repeat(64)}  unexpected.tar.gz\n`);
+    assert.throws(
+      () => preparePackages("1.2.3", dist, path.join(root, "extra-checksum")),
+      /unexpected checksum entry/,
+    );
+
+    fs.writeFileSync(checksumFile, `${checksums[0]}\n${checksums.join("\n")}\n`);
+    assert.throws(() => readChecksums(checksumFile), /duplicate checksum entry/);
+
+    fs.writeFileSync(checksumFile, "not-a-valid-checksum-line\n");
+    assert.throws(() => readChecksums(checksumFile), /malformed checksum line/);
+
+    fs.writeFileSync(checksumFile, `${checksums.join("\n")}\n`);
+    const extraFile = path.join(dist, "unexpected.txt");
+    fs.writeFileSync(extraFile, "unexpected");
+    assert.throws(
+      () => preparePackages("1.2.3", dist, path.join(root, "extra-file")),
+      /unexpected entry in release directory/,
+    );
+    fs.rmSync(extraFile);
+
+    const traversalArchive = path.join(dist, firstArchive);
+    writeTarGz(traversalArchive, [
+      { name: "etherscan", content: "ok" },
+      { name: "../escape", content: "bad" },
+    ]);
+    const traversalHash = crypto.createHash("sha256").update(fs.readFileSync(traversalArchive)).digest("hex");
+    fs.writeFileSync(checksumFile, `${traversalHash}  ${firstArchive}\n${checksums.slice(1).join("\n")}\n`);
+    assert.throws(
+      () => preparePackages("1.2.3", dist, path.join(root, "traversal-stage")),
+      /unsafe path traversal/,
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("workflow security check passes on repository workflows and rejects unsafe patterns", () => {
+  const { files, errors } = validateWorkflowDir(path.resolve(__dirname, "..", ".github", "workflows"));
+  assert.ok(files.length >= 3);
+  assert.deepEqual(errors, []);
+
+  const sha = "d23441a48e516b6c34aea4fa41551a30e30af803";
+  const cases = [
+    {
+      name: "mutable tag",
+      yaml: "permissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v6\n        with:\n          persist-credentials: false\n",
+      match: /40-char commit SHA/,
+    },
+    {
+      name: "short sha",
+      yaml: "permissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@d23441a # v6.1.0\n        with:\n          persist-credentials: false\n",
+      match: /40-char commit SHA/,
+    },
+    {
+      name: "missing top-level permissions",
+      yaml: `jobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n        with:\n          persist-credentials: false\n`,
+      match: /missing top-level permissions/,
+    },
+    {
+      name: "top-level write permission",
+      yaml: `permissions:\n  contents: write\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n        with:\n          persist-credentials: false\n`,
+      match: /must not grant write access/,
+    },
+    {
+      name: "pull_request_target",
+      yaml: `on:\n  pull_request_target:\npermissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n        with:\n          persist-credentials: false\n`,
+      match: /pull_request_target/,
+    },
+    {
+      name: "missing persist-credentials",
+      yaml: `permissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n`,
+      match: /persist-credentials: false/,
+    },
+    {
+      name: "unpinned go install",
+      yaml: `permissions: {}\njobs:\n  t:\n    steps:\n      - run: go install golang.org/x/vuln/cmd/govulncheck@latest\n`,
+      match: /go install .*@latest/,
+    },
+    {
+      name: "job-level write-all",
+      yaml: `permissions: {}\njobs:\n  t:\n    permissions: write-all\n    steps:\n      - run: echo ok\n`,
+      match: /must not grant write-all/,
+    },
+    {
+      name: "checkout after run block with dash line",
+      yaml: `permissions: {}\njobs:\n  t:\n    steps:\n      - run: |\n          echo hi\n          - not-a-step\n      - uses: actions/checkout@${sha} # v6.1.0\n`,
+      match: /persist-credentials: false/,
+    },
+  ];
+  for (const tc of cases) {
+    const errs = validateWorkflowContent("test.yml", tc.yaml);
+    assert.ok(errs.some((e) => tc.match.test(e)), `${tc.name}: got ${JSON.stringify(errs)}`);
+  }
+
+  const validWithDashInRun = `permissions: {}\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha} # v6.1.0\n        with:\n          persist-credentials: false\n      - run: |\n          echo ok\n          - uses: actions/checkout@v6\n`;
+  assert.deepEqual(validateWorkflowContent("valid.yml", validWithDashInRun), []);
+
+  const releaseYaml = fs.readFileSync(path.resolve(__dirname, "..", ".github", "workflows", "release.yml"), "utf8");
+  const setupGoBlocks = releaseYaml.match(/uses:\s*actions\/setup-go@[\s\S]*?(?=\r?\n\s*- name:|\r?\n  [a-z]+:|$)/g) || [];
+  assert.equal(setupGoBlocks.length, 2, "release.yml must have two setup-go steps");
+  for (const block of setupGoBlocks) {
+    assert.match(block, /cache:\s*false/, "every setup-go step in release.yml must disable caching");
   }
 });

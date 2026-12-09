@@ -19,11 +19,23 @@ const repositoryRoot = path.resolve(__dirname, "..");
 function run(command, args, cwd) {
   let executable = command;
   let commandArgs = args;
-  if (command === "npm" && process.env.npm_execpath) {
-    executable = process.execPath;
-    commandArgs = [process.env.npm_execpath, ...args];
+  let shell = false;
+  if (command === "npm") {
+    if (process.env.npm_execpath) {
+      executable = process.execPath;
+      commandArgs = [process.env.npm_execpath, ...args];
+    } else if (process.platform === "win32") {
+      const npmCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+      if (fs.existsSync(npmCli)) {
+        executable = process.execPath;
+        commandArgs = [npmCli, ...args];
+      } else {
+        executable = "npm.cmd";
+        shell = true;
+      }
+    }
   }
-  const result = spawnSync(executable, commandArgs, { cwd, encoding: "utf8" });
+  const result = spawnSync(executable, commandArgs, { cwd, encoding: "utf8", shell });
   if (result.error) {
     throw result.error;
   }
