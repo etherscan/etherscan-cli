@@ -70,6 +70,14 @@ func Write(w io.Writer, raw json.RawMessage, format Format, compact bool, column
 		return err
 	}
 	if scalar != "" {
+		if format == CSV {
+			cw := csv.NewWriter(w)
+			if err := cw.Write([]string{sanitizeCSVCell(scalar)}); err != nil {
+				return err
+			}
+			cw.Flush()
+			return cw.Error()
+		}
 		_, err := fmt.Fprintln(w, Sanitize(scalar))
 		return err
 	}
@@ -161,7 +169,7 @@ func writeCSV(w io.Writer, rows []map[string]string, preferred []string) error {
 	cw := csv.NewWriter(w)
 	header := make([]string, len(cols))
 	for i, col := range cols {
-		header[i] = Sanitize(col)
+		header[i] = sanitizeCSVCell(col)
 	}
 	if err := cw.Write(header); err != nil {
 		return err
@@ -169,7 +177,7 @@ func writeCSV(w io.Writer, rows []map[string]string, preferred []string) error {
 	for _, row := range rows {
 		record := make([]string, len(cols))
 		for i, col := range cols {
-			record[i] = Sanitize(row[col])
+			record[i] = sanitizeCSVCell(row[col])
 		}
 		if err := cw.Write(record); err != nil {
 			return err
@@ -177,6 +185,58 @@ func writeCSV(w io.Writer, rows []map[string]string, preferred []string) error {
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+func sanitizeCSVCell(s string) string {
+	s = Sanitize(s)
+	if s == "" {
+		return ""
+	}
+	switch s[0] {
+	case '\t', '\n', '\r':
+		return "'" + s
+	}
+	trimmed := strings.TrimLeftFunc(s, unicode.IsSpace)
+	if trimmed == "" {
+		return s
+	}
+	switch trimmed[0] {
+	case '=', '+', '-', '@':
+		if strings.TrimSpace(trimmed) != "-" && !isPlainSignedNumber(trimmed) {
+			return "'" + s
+		}
+	}
+	return s
+}
+
+func isPlainSignedNumber(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 2 || trimmed[0] != '-' {
+		return false
+	}
+	digits := trimmed[1:]
+	if digits[0] < '0' || digits[0] > '9' {
+		return false
+	}
+	seenDot := false
+	for i := 0; i < len(digits); i++ {
+		c := digits[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c == ',':
+			if seenDot || i == len(digits)-1 || digits[i-1] == ',' {
+				return false
+			}
+		case c == '.':
+			if seenDot || i == len(digits)-1 || digits[i-1] == ',' {
+				return false
+			}
+			seenDot = true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func columns(rows []map[string]string, preferred []string) []string {
