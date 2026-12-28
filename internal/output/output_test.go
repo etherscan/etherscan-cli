@@ -2,6 +2,8 @@ package output
 
 import (
 	"bytes"
+	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -144,6 +146,120 @@ func TestCSVKeepsCRLFSource(t *testing.T) {
 	}
 	if want := "SourceCode\n\"line1\r\nline2\r\n\"\n"; buf.String() != want {
 		t.Fatalf("csv = %q, want %q", buf.String(), want)
+	}
+}
+
+func TestCSVNeutralizesFormulaPrefixes(t *testing.T) {
+	payloads := []string{
+		`=HYPERLINK("https://evil.example","claim")`,
+		`+cmd|'/C calc'!A0`,
+		`-1+1`,
+		`@SUM(1+1)`,
+		"＝1+1",
+		"＋1+1",
+		"－1+1",
+		"＠SUM(1+1)",
+		"\u3000＝1+1",
+		"  =1+1",
+		"\t=1+1",
+		"\r=1+1",
+		"\n=1+1",
+		"\v=1+1",
+		"\f=1+1",
+		"\u00a0=1+1",
+	}
+	for _, p := range payloads {
+		raw, err := json.Marshal([]map[string]string{{"tokenName": p, "tokenSymbol": p}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := Write(&buf, raw, CSV, false, []string{"tokenName", "tokenSymbol"}); err != nil {
+			t.Fatal(err)
+		}
+		records, err := csv.NewReader(&buf).ReadAll()
+		if err != nil {
+			t.Fatalf("ReadAll(%q): %v", p, err)
+		}
+		if len(records) != 2 || len(records[1]) != 2 {
+			t.Fatalf("unexpected CSV records for %q: %#v", p, records)
+		}
+		for i, cell := range records[1] {
+			if want := "'" + p; cell != want {
+				t.Errorf("payload %q col %d = %q, want %q", p, i, cell, want)
+			}
+		}
+	}
+}
+
+func TestCSVNeutralizesUntrustedHeadersAndScalars(t *testing.T) {
+	var headerBuf bytes.Buffer
+	if err := Write(&headerBuf, []byte(`[{"=cmd|'/C calc'!A0":"1"}]`), CSV, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	records, err := csv.NewReader(&headerBuf).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || records[0][0] != "'=cmd|'/C calc'!A0" {
+		t.Fatalf("header = %#v, want neutralized formula header", records)
+	}
+
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`"=1+1"`, "'=1+1\n"},
+		{`"A＋B"`, "A＋B\n"},
+		{`"a,b"`, "\"a,b\"\n"},
+		{`"1500000000000000000"`, "1500000000000000000\n"},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		if err := Write(&buf, []byte(tc.raw), CSV, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if buf.String() != tc.want {
+			t.Errorf("scalar %s = %q, want %q", tc.raw, buf.String(), tc.want)
+		}
+	}
+}
+
+func TestCSVPreservesPlainNegativeNumbersAndHyphen(t *testing.T) {
+	unchanged := []string{"-123", "-1,234.56", "-0.5", "-"}
+	for _, s := range unchanged {
+		if got := sanitizeCSVCell(s); got != s {
+			t.Errorf("sanitizeCSVCell(%q) = %q, want unchanged", s, got)
+		}
+	}
+
+	neutralized := []string{"+123", "-1.", "-.5", "-1e5", "-1+2", "--1", "-,5"}
+	for _, s := range neutralized {
+		if got := sanitizeCSVCell(s); got != "'"+s {
+			t.Errorf("sanitizeCSVCell(%q) = %q, want %q", s, got, "'"+s)
+		}
+	}
+}
+
+func TestNonCSVFormatsDoNotPrependApostrophe(t *testing.T) {
+	raw := []byte(`[{"tokenName":"=SUM(1,1)","tokenSymbol":"@EVIL"}]`)
+
+	for _, compact := range []bool{false, true} {
+		var jsonBuf bytes.Buffer
+		if err := Write(&jsonBuf, raw, JSON, compact, nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(jsonBuf.String(), `"'`) {
+			t.Errorf("JSON compact=%v altered value: %s", compact, jsonBuf.String())
+		}
+	}
+
+	var tableBuf bytes.Buffer
+	if err := Write(&tableBuf, raw, Table, false, []string{"tokenName", "tokenSymbol"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tableBuf.String(), "=SUM(1,1)") || !strings.Contains(tableBuf.String(), "@EVIL") || strings.Contains(tableBuf.String(), "'=") || strings.Contains(tableBuf.String(), "'@") {
+		t.Errorf("Table output altered value:\n%s", tableBuf.String())
 	}
 }
 
