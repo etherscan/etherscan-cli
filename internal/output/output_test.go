@@ -155,6 +155,11 @@ func TestCSVNeutralizesFormulaPrefixes(t *testing.T) {
 		`+cmd|'/C calc'!A0`,
 		`-1+1`,
 		`@SUM(1+1)`,
+		"＝1+1",
+		"＋1+1",
+		"－1+1",
+		"＠SUM(1+1)",
+		"\u3000＝1+1",
 		"  =1+1",
 		"\t=1+1",
 		"\r=1+1",
@@ -205,6 +210,7 @@ func TestCSVNeutralizesUntrustedHeadersAndScalars(t *testing.T) {
 		want string
 	}{
 		{`"=1+1"`, "'=1+1\n"},
+		{`"A＋B"`, "A＋B\n"},
 		{`"a,b"`, "\"a,b\"\n"},
 		{`"1500000000000000000"`, "1500000000000000000\n"},
 	}

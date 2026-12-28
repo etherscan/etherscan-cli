@@ -200,8 +200,10 @@ func sanitizeCSVCell(s string) string {
 	if trimmed == "" {
 		return s
 	}
-	switch trimmed[0] {
-	case '=', '+', '-', '@':
+	// Some spreadsheet locales also recognize full-width formula prefixes.
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	switch first {
+	case '=', '+', '-', '@', '＝', '＋', '－', '＠':
 		if strings.TrimSpace(trimmed) != "-" && !isPlainSignedNumber(trimmed) {
 			return "'" + s
 		}
